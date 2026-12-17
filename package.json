@@ -1,7 +1,7 @@
 {
   "name": "bmi-smart-health-assistant",
   "version": "1.0.0",
-  "description": "A friendly Russian-language BMI calculator with wellness recommendations.",
+  "description": "An offline BMI calculator with measurement history and reports in Russian and English.",
   "private": true,
   "scripts": {
     "test": "node tests/bmi.test.js",

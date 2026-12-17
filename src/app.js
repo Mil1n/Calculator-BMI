@@ -1,298 +1,306 @@
-const form = document.querySelector('[data-bmi-form]');
-const resultPanel = document.querySelector('[data-result-panel]');
-const resultContent = document.querySelector('[data-result-content]');
-const ctaPanel = document.querySelector('[data-cta-panel]');
-const helperText = document.querySelector('[data-helper-text]');
-const idealWeightButton = document.querySelector('[data-ideal-weight]');
-const nutritionTipsButton = document.querySelector('[data-nutrition-tips]');
-const exportHistoryButton = document.querySelector('[data-export-history]');
-const clearHistoryButton = document.querySelector('[data-clear-history]');
-const themeButtons = document.querySelectorAll('[data-theme-choice]');
+const $ = selector => document.querySelector(selector);
+const form = $('[data-bmi-form]');
+const fields = form.elements;
+const panel = $('[data-result-content]');
+const themeQuery = matchMedia('(prefers-color-scheme: dark)');
 
-const INITIAL_HELPER_TEXT = 'Введи рост и вес — я аккуратно всё посчитаю.';
-const THEME_STORAGE_KEY = 'bmi-calculator-theme';
-let lastResult = null;
-let currentHistory = BMIHistory.getHistory();
+// Keep the calculator usable if the browser blocks storage or runs out of space.
+const memory = new Map();
+const storage = {
+  getItem(key) {
+    if (memory.has(key)) return memory.get(key);
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      $('#storage-warning').hidden = false;
+      return null;
+    }
+  },
+  setItem(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+      memory.delete(key);
+    } catch {
+      memory.set(key, value);
+      $('#storage-warning').hidden = false;
+    }
+  },
+  removeItem(key) {
+    this.setItem(key, null);
+  }
+};
 
-function applyTheme(theme) {
-  document.body.dataset.theme = theme;
-  localStorage.setItem(THEME_STORAGE_KEY, theme);
-  themeButtons.forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme));
+let lang = storage.getItem('bmi-lang') === 'en' ? 'en' : 'ru';
+let units = storage.getItem('bmi-units') === 'imperial' ? 'imperial' : 'metric';
+let theme = storage.getItem('bmi-calculator-theme') || 'system';
+let fmt = createFormat(lang, units);
+let records = BMIHistory.getHistory(storage);
+let period = 'all';
+let visible = [];
+let current = null;
+let submitted = null;
+let result = null;
+let previous = null;
+let converted = {};
+
+function selectButtons(name, value) {
+  document.querySelectorAll('[' + name + ']').forEach(button => {
+    button.setAttribute('aria-pressed', button.getAttribute(name) === value);
   });
 }
 
-function restoreTheme() {
-  applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'system');
+function updateTheme() {
+  const dark = theme === 'dark' || (theme === 'system' && themeQuery.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  selectButtons('data-theme-choice', theme);
 }
 
-function renderCategoryScale(activeKey, isChildOrTeen) {
-  return BMICalculator.BMI_CATEGORIES.map((category) => {
-    const activeClass = !isChildOrTeen && category.key === activeKey ? 'scale-card--active' : '';
-    return `
-      <li class="scale-card ${activeClass}">
-        <span class="scale-card__icon">${category.icon}</span>
-        <strong>${category.title}</strong>
-        <span>${category.range}</span>
-      </li>
-    `;
-  }).join('');
+function updateUnits() {
+  const imperial = units === 'imperial';
+  selectButtons('data-units', units);
+  $('#height-unit').textContent = imperial ? 'ft' : fmt.t.cm;
+  $('#height-help').textContent = imperial ? fmt.t.feetHelp : fmt.t.metricHelp;
+  $('#weight-unit').textContent = imperial ? 'lb' : fmt.t.kg;
+  fields.height.placeholder = imperial ? '5' : '175';
+  fields.weight.placeholder = imperial ? '150' : '68';
+  $('#extra-height').hidden = !imperial;
+  fields.inches.disabled = !imperial;
 }
 
-function renderTips(tips) {
-  return tips.map((tip) => `<li>${tip}</li>`).join('');
-}
-
-function renderPersonalNotes(notes) {
-  if (!notes.length) {
-    return '';
+// Preserve the exact measurement behind rounded display values until the field is edited.
+function switchUnits(next) {
+  if (units === next) return;
+  converted.height ??= BMICalculator.normalizeHeight(fields.height.value, units, fields.inches.value);
+  converted.weight ??= BMICalculator.normalizeWeight(fields.weight.value, units);
+  units = next;
+  storage.setItem('bmi-units', units);
+  fmt = createFormat(lang, units);
+  const { height, weight } = converted;
+  const imperial = units === 'imperial';
+  fields.inches.value = '';
+  if (height && imperial) {
+    const { feet, inches } = BMICalculator.toFeet(height);
+    fields.height.value = feet;
+    fields.inches.value = fmt.decimal(inches);
+  } else {
+    fields.height.value = height ? fmt.decimal(height * 100) : '';
   }
-
-  return `
-    <div class="personal-note">
-      <strong>Персональный нюанс:</strong>
-      <ul>${notes.map((note) => `<li>${note}</li>`).join('')}</ul>
-    </div>
-  `;
+  fields.weight.value = weight ? fmt.decimal(imperial ? BMICalculator.toPounds(weight) : weight) : '';
+  clearError();
+  updateUnits();
+  renderResult();
+  renderHistory();
 }
 
-function renderHistoryChart(history) {
-  if (history.length < 2) {
-    return '<p class="notice">Когда появится минимум два расчёта, здесь будет простой график динамики BMI.</p>';
-  }
+function inputValues() {
+  const data = Object.fromEntries(new FormData(form));
+  // Convert the unedited fields without applying the display rounding a second time.
+  const height = converted.height ?? BMICalculator.normalizeHeight(data.height, units, data.inches);
+  const weight = converted.weight ?? BMICalculator.normalizeWeight(data.weight, units);
+  if (!height || !weight) return { ...data, units };
+  return { ...data, height, weight, units: 'metric' };
+}
 
-  const chartItems = [...history].reverse();
-  const values = chartItems.map((item) => item.bmi);
-  const min = Math.min(...values, 18.5);
-  const max = Math.max(...values, 30);
-  const range = max - min || 1;
-  const width = 520;
-  const height = 180;
-  const padding = 28;
-  const points = chartItems.map((item, index) => {
-    const x = padding + (index * (width - padding * 2)) / Math.max(chartItems.length - 1, 1);
-    const y = height - padding - ((item.bmi - min) / range) * (height - padding * 2);
-    return { ...item, x, y };
+function renderResult() {
+  const age = BMICalculator.normalizeAge(fields.age.value);
+  const minor = result ? result.isChildOrTeen : age !== null && age < 18;
+  $('#extras').hidden = minor;
+  $('#pdf').hidden = !result;
+  $('.result [data-about]').hidden = !!result;
+  $('#guidance').hidden = !result || minor;
+  previous = current ? BMIHistory.previousMeasurement(records, current) : null;
+  panel.innerHTML = resultView(result, current, previous, fmt, minor);
+  $('#advice').innerHTML = result && !minor ? adviceView(result, fmt, age !== null) : '';
+}
+
+function renderHistory() {
+  visible = BMIHistory.filterHistory(records, period);
+  selectButtons('data-period', period);
+  $('#history-content').innerHTML = historyView(visible, records.length > 0, fmt);
+  $('.history-actions').hidden = !records.length;
+  $('[data-export-history]').disabled = !visible.length;
+}
+
+function localize() {
+  fmt = createFormat(lang, units);
+  document.documentElement.lang = lang;
+  document.title = fmt.t.title + ' · BMI Calculator';
+  $('#lang').value = lang;
+  $('#lang-code').textContent = lang.toUpperCase();
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = fmt.t[el.dataset.i18n];
   });
-  const path = points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
-
-  return `
-    <svg class="history-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="График последних BMI расчётов">
-      <path class="history-chart__line" d="${path}" />
-      ${points.map((point) => `
-        <g>
-          <circle class="history-chart__point history-chart__point--${point.categoryKey}" cx="${point.x}" cy="${point.y}" r="6" />
-          <text x="${point.x}" y="${point.y - 12}" text-anchor="middle">${point.bmi.toFixed(1)}</text>
-        </g>
-      `).join('')}
-    </svg>
-  `;
+  document.querySelectorAll('[data-label]').forEach(el => {
+    el.title = fmt.t[el.dataset.label];
+    el.setAttribute('aria-label', el.title);
+  });
+  clearError();
+  if (submitted) result = BMICalculator.buildResult(submitted, lang);
+  updateUnits();
+  renderResult();
+  renderHistory();
 }
 
-function renderHistory(history) {
-  if (!history.length) {
-    return '';
-  }
-
-  return `
-    <section class="result-section">
-      <div class="section-heading">
-        <h2>История расчётов</h2>
-        <span>Хранится только в этом браузере</span>
-      </div>
-      ${renderHistoryChart(history)}
-      <ul class="history-list">
-        ${history.map((item) => `
-          <li>
-            <span>${BMIHistory.formatHistoryDate(item.createdAt)}</span>
-            <strong>BMI ${item.bmi.toFixed(1)}</strong>
-            <span>${item.category} · ${item.height} см · ${item.weight} кг</span>
-          </li>
-        `).join('')}
-      </ul>
-    </section>
-  `;
+function clearError() {
+  $('#error').textContent = '';
+  form.querySelector('[aria-invalid]')?.removeAttribute('aria-invalid');
 }
 
-function renderHealthyWeight(range, heightMeters) {
-  return `
-    <section class="result-section weight-range-card">
-      <h2>Ориентировочный диапазон веса</h2>
-      <p>Для роста ${Math.round(heightMeters * 100)} см зона BMI ${BMICalculator.HEALTHY_BMI_RANGE.min}–${BMICalculator.HEALTHY_BMI_RANGE.max} соответствует примерно <strong>${range.min}–${range.max} кг</strong>.</p>
-    </section>
-  `;
+function invalidate() {
+  clearError();
+  submitted = current = result = null;
+  renderResult();
 }
 
-function renderWeightChangePreview(preview) {
-  return `
-    <section class="result-section weight-preview-card">
-      <h2>Как меняется BMI</h2>
-      <p>Это только математический ориентир, не цель и не рекомендация.</p>
-      <div class="preview-grid">
-        <span>Если вес −${preview.delta} кг: <strong>BMI ${preview.lower.bmi.toFixed(1)}</strong></span>
-        <span>Если вес +${preview.delta} кг: <strong>BMI ${preview.higher.bmi.toFixed(1)}</strong></span>
-      </div>
-    </section>
-  `;
-}
+form.addEventListener('input', event => {
+  const name = event.target.name;
+  if (name === 'inches' || name === 'height') delete converted.height;
+  if (name === 'weight') delete converted.weight;
+  if (result || name === 'age') invalidate();
+  else clearError();
+});
 
-function renderAdultCategoryBlock(categoryKey, isChildOrTeen) {
-  if (isChildOrTeen) {
-    return `
-      <section class="result-section">
-        <h2>Как читать результат до 18 лет</h2>
-        <p class="notice notice--accent">Для детей и подростков взрослые BMI-категории не подходят для точной оценки. Нужны возрастно-половые перцентильные таблицы и консультация специалиста.</p>
-      </section>
-    `;
-  }
-
-  return `
-    <section class="result-section">
-      <h2>Категории BMI</h2>
-      <ul class="scale-grid">${renderCategoryScale(categoryKey, isChildOrTeen)}</ul>
-    </section>
-  `;
-}
-
-function renderResult(result, { save = true } = {}) {
-  const { bmi, category, personalNotes, healthyWeightRange, heightMeters, isChildOrTeen, weightChangePreview } = result;
-  currentHistory = save ? BMIHistory.addHistoryItem(result) : BMIHistory.getHistory();
-  lastResult = result;
-
-  resultContent.innerHTML = `
-    <div class="result-hero">
-      <span class="result-hero__label">Твой BMI</span>
-      <strong class="result-hero__value">${bmi.toFixed(1)}</strong>
-      <span class="result-hero__category">${isChildOrTeen ? 'Нужна оценка по возрастным таблицам' : `${category.icon} ${category.title}`}</span>
-    </div>
-
-    ${renderHealthyWeight(healthyWeightRange, heightMeters)}
-    ${renderWeightChangePreview(weightChangePreview)}
-    ${renderAdultCategoryBlock(category.key, isChildOrTeen)}
-
-    <section class="result-section">
-      <h2>Что это значит</h2>
-      <p>${isChildOrTeen ? 'BMI можно использовать как числовой ориентир, но итоговую категорию для возраста до 18 лет лучше определять по специальным таблицам.' : category.tone}</p>
-      ${renderPersonalNotes(personalNotes)}
-      <p class="notice">BMI — это ориентир, а не медицинский диагноз. Для точной оценки здоровья стоит учитывать состав тела, самочувствие, анализы, уровень активности и другие факторы.</p>
-    </section>
-
-    <section class="result-section">
-      <h2>Мягкие рекомендации</h2>
-      <ul class="tips-list">${renderTips(category.tips)}</ul>
-    </section>
-
-    ${renderHistory(currentHistory)}
-  `;
-
-  helperText.textContent = 'Готово! Можно изменить данные и пересчитать в любой момент.';
-  resultPanel.hidden = false;
-  ctaPanel.hidden = false;
-  exportHistoryButton.disabled = currentHistory.length === 0;
-  clearHistoryButton.disabled = currentHistory.length === 0;
-  resultPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  resultContent.focus({ preventScroll: true });
-}
-
-function renderError(message) {
-  resultContent.innerHTML = `
-    <div class="error-card" role="alert">
-      <strong>Давай поправим данные 💛</strong>
-      <p>${message}</p>
-    </div>
-  `;
-  helperText.textContent = 'Ничего страшного — введи значения заново, и я пересчитаю.';
-  resultPanel.hidden = false;
-  ctaPanel.hidden = true;
-}
-
-function downloadCsv(csv) {
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'bmi-history.csv';
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-form.addEventListener('submit', (event) => {
+form.addEventListener('submit', event => {
   event.preventDefault();
-
-  const formData = new FormData(form);
-  const result = BMICalculator.buildResult({
-    height: formData.get('height'),
-    weight: formData.get('weight'),
-    age: formData.get('age'),
-    gender: formData.get('gender'),
-    goal: formData.get('goal'),
-    activity: formData.get('activity')
-  });
-
-  if (result.error) {
-    renderError(result.error);
+  clearError();
+  const data = inputValues();
+  const calculation = BMICalculator.buildResult(data, lang);
+  if (calculation.error) {
+    $('#error').textContent = calculation.error;
+    fields[calculation.field].setAttribute('aria-invalid', 'true');
+    fields[calculation.field].focus();
     return;
   }
-
-  renderResult(result);
+  submitted = data;
+  result = calculation;
+  records = BMIHistory.addHistoryItem(result, storage);
+  current = records[0];
+  renderResult();
+  renderHistory();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    panel.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 400);
+  }
+  panel.focus({ preventScroll: true });
+  $('.result').scrollIntoView({ block: 'nearest' });
 });
 
 form.addEventListener('reset', () => {
-  lastResult = null;
-  resultPanel.hidden = true;
-  ctaPanel.hidden = true;
-  resultContent.innerHTML = '';
-  helperText.textContent = INITIAL_HELPER_TEXT;
+  converted = {};
+  $('#extras').open = false;
+  queueMicrotask(invalidate);
 });
 
-idealWeightButton.addEventListener('click', () => {
-  if (!lastResult) {
-    helperText.textContent = 'Сначала рассчитай BMI — и я покажу диапазон веса для твоего роста.';
-    return;
+function updateRecords(next) {
+  records = next;
+  if (current && !records.some(item => item.id === current.id)) invalidate();
+  else renderResult();
+  renderHistory();
+}
+
+window.addEventListener('storage', event => {
+  if (!event.key || event.key === BMIHistory.HISTORY_STORAGE_KEY) {
+    updateRecords(BMIHistory.getHistory(storage));
   }
-
-  const { min, max } = lastResult.healthyWeightRange;
-  helperText.textContent = `Для твоего роста ориентировочный диапазон по BMI 18.5–24.9: ${min}–${max} кг.`;
 });
 
-nutritionTipsButton.addEventListener('click', () => {
-  if (!lastResult) {
-    helperText.textContent = 'Сначала рассчитай BMI — и я подберу более точные советы по питанию.';
-    return;
+$('#history-content').addEventListener('click', event => {
+  const button = event.target.closest('[data-delete]');
+  if (!button || !confirm(fmt.t.confirmRemove)) return;
+  const index = Number(button.dataset.delete);
+  updateRecords(BMIHistory.removeHistoryItem(visible[index].id, storage));
+  const next = $('[data-delete="' + Math.min(index, visible.length - 1) + '"]');
+  (next || $('[data-period][aria-pressed=true]')).focus();
+});
+
+$('[data-clear-history]').addEventListener('click', () => {
+  if (confirm(fmt.t.confirmClear)) updateRecords(BMIHistory.clearHistory(storage));
+});
+
+function download(blob, fileName) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+$('[data-export-history]').addEventListener('click', () => {
+  const csv = BMIHistory.exportHistoryToCsv(visible, lang, units);
+  download(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), 'bmi-history.csv');
+});
+
+$('#pdf').addEventListener('click', async () => {
+  if (!result) return;
+  $('#pdf').disabled = true;
+  $('#pdf span').textContent = fmt.t.pdfBusy;
+  try {
+    const recent = records.filter(item => item.isChildOrTeen === current.isChildOrTeen).slice(0, 5);
+    const pdf = await createReport(result, current, previous, recent, fmt);
+    download(pdf, 'bmi-report.pdf');
+  } catch (error) {
+    console.error(error);
+    alert(fmt.t.pdfError);
+  } finally {
+    $('#pdf span').textContent = 'PDF';
+    $('#pdf').disabled = false;
   }
-
-  helperText.textContent = lastResult.nutritionTips.join(' ');
 });
 
-exportHistoryButton.addEventListener('click', () => {
-  currentHistory = BMIHistory.getHistory();
+$('#lang').addEventListener('change', event => {
+  lang = event.target.value;
+  storage.setItem('bmi-lang', lang);
+  localize();
+});
+themeQuery.addEventListener('change', updateTheme);
+document.querySelectorAll('[data-theme-choice]').forEach(button => {
+  button.onclick = () => {
+    theme = button.dataset.themeChoice;
+    storage.setItem('bmi-calculator-theme', theme);
+    updateTheme();
+  };
+});
+document.querySelectorAll('[data-units]').forEach(button => {
+  button.onclick = () => switchUnits(button.dataset.units);
+});
+document.querySelectorAll('[data-period]').forEach(button => {
+  button.onclick = () => {
+    period = button.dataset.period;
+    renderHistory();
+  };
+});
 
-  if (!currentHistory.length) {
-    helperText.textContent = 'История пока пустая — сначала сделай хотя бы один расчёт.';
-    return;
+function showDialog(title, body) {
+  $('#dialog-title').textContent = title;
+  $('#dialog-copy').innerHTML = body;
+  $('dialog').showModal();
+}
+$('dialog button').onclick = () => $('dialog').close();
+document.querySelectorAll('[data-about]').forEach(button => {
+  button.onclick = () => {
+    const { t } = fmt;
+    showDialog(t.about, `<p><b>${t.formula}</b></p><p>${t.explanation}</p>${categoryLegend(lang)}
+      <p>${t.ageHelp} ${t.childHelp}</p><p>${t.caution}</p>`);
+  };
+});
+
+let installPrompt;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  installPrompt = event;
+});
+$('#install').onclick = async () => {
+  if (installPrompt) {
+    await installPrompt.prompt();
+    installPrompt = null;
+  } else {
+    showDialog(fmt.t.install, `<p>${fmt.t.installHelp}</p><p>${fmt.t.offline}</p>`);
   }
+};
+window.addEventListener('appinstalled', () => { $('#install').hidden = true; });
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(error => console.warn(error));
+}
 
-  downloadCsv(BMIHistory.exportHistoryToCsv(currentHistory));
-  helperText.textContent = 'Готово — история скачана в CSV-файл.';
-});
-
-clearHistoryButton.addEventListener('click', () => {
-  currentHistory = BMIHistory.clearHistory();
-  helperText.textContent = 'История очищена в этом браузере.';
-
-  if (lastResult) {
-    renderResult(lastResult, { save: false });
-    return;
-  }
-
-  exportHistoryButton.disabled = true;
-  clearHistoryButton.disabled = true;
-});
-
-themeButtons.forEach((button) => {
-  button.addEventListener('click', () => applyTheme(button.dataset.themeChoice));
-});
-
-restoreTheme();
-exportHistoryButton.disabled = currentHistory.length === 0;
-clearHistoryButton.disabled = currentHistory.length === 0;
+updateTheme();
+localize();

@@ -1,275 +1,135 @@
 (function (root) {
-  const HEIGHT_LIMITS = {
-    min: 0.5,
-    max: 2.5
-  };
-
-  const WEIGHT_LIMITS = {
-    min: 2,
-    max: 500
-  };
-
-  const HEALTHY_BMI_RANGE = {
-    min: 18.5,
-    max: 24.9
-  };
-
+  const advice = typeof module !== 'undefined' ? require('./advice') : root.BMIAdvice;
+  const HEIGHT_LIMITS = { min: 0.5, max: 2.5 };
+  const WEIGHT_LIMITS = { min: 2, max: 500 };
+  const HEALTHY_BMI_RANGE = { min: 18.5, max: 24.9 };
+  const METERS_PER_INCH = 0.0254;
+  const KG_PER_LB = 0.45359237;
   const BMI_CATEGORIES = [
-    {
-      key: 'underweight',
-      icon: '🟦',
-      title: 'Недостаточный вес',
-      range: 'BMI < 18.5',
-      min: 0,
-      max: 18.5,
-      tone: 'Организму может не хватать энергии и ресурсов для восстановления.',
-      tips: [
-        'Добавляй к рациону питательные продукты: крупы, бобовые, орехи, рыбу, яйца или другие источники белка.',
-        'Старайся есть регулярно и не пропускать приёмы пищи, особенно если много двигаешься.',
-        'Лёгкие силовые тренировки помогут укреплять мышцы и поддерживать тонус.'
-      ]
-    },
-    {
-      key: 'normal',
-      icon: '🟩',
-      title: 'Норма',
-      range: '18.5–24.9',
-      min: 18.5,
-      max: 25,
-      tone: 'Вес находится в диапазоне, который обычно связан с хорошим балансом для большинства взрослых.',
-      tips: [
-        'Продолжай поддерживать привычки, которые дают тебе энергию и хорошее самочувствие.',
-        'Выбирай разнообразное питание: овощи, белок, цельные злаки и полезные жиры.',
-        'Добавляй движение в течение недели: прогулки, растяжку, спорт или активные хобби.'
-      ]
-    },
-    {
-      key: 'overweight',
-      icon: '🟨',
-      title: 'Избыточный вес',
-      range: '25–29.9',
-      min: 25,
-      max: 30,
-      tone: 'Показатель выше нормы — это повод мягко посмотреть на питание, активность и восстановление.',
-      tips: [
-        'Начни с маленьких шагов: больше воды, больше овощей и чуть меньше сладких напитков.',
-        'Выбирай активность, которую реально приятно повторять: ходьбу, велосипед, плавание или танцы.',
-        'Сон и стресс сильно влияют на аппетит, поэтому восстановление тоже часть заботы о себе.'
-      ]
-    },
-    {
-      key: 'obesity',
-      icon: '🟥',
-      title: 'Ожирение',
-      range: '30+',
-      min: 30,
-      max: Infinity,
-      tone: 'BMI заметно выше нормы. Это не диагноз, но сигнал уделить больше внимания здоровью и нагрузке на организм.',
-      tips: [
-        'Ставь реалистичные цели: устойчивые изменения важнее быстрых ограничений.',
-        'Постепенно увеличивай бытовую активность и выбирай щадящие нагрузки, комфортные для суставов.',
-        'Если есть возможность, обсуди план питания и активности со специалистом — так безопаснее и спокойнее.'
-      ]
-    }
+    { key: 'underweight', min: 0, max: 18.5 },
+    { key: 'normal', min: 18.5, max: 25 },
+    { key: 'overweight', min: 25, max: 30 },
+    { key: 'obesity', min: 30, max: Infinity }
   ];
 
-  const GOAL_NOTES = {
-    maintain: 'Если цель — поддерживать вес, полезно отслеживать привычки, которые уже работают: сон, движение, питание и уровень стресса.',
-    gain: 'Если хочешь набрать вес, делай ставку на регулярное питание, достаточный белок и постепенные силовые нагрузки.',
-    lose: 'Если хочешь снизить вес, безопаснее двигаться маленькими шагами: умеренный дефицит, больше активности и без жёстких запретов.',
-    learn: 'Если ты просто изучаешь показатель, воспринимай BMI как стартовую подсказку, а не как итоговую оценку здоровья.'
-  };
-
-  const ACTIVITY_NOTES = {
-    low: 'При низкой активности начни с коротких прогулок, лёгкой разминки или бытового движения — регулярность важнее интенсивности.',
-    medium: 'При умеренной активности старайся сочетать кардио, силовые упражнения и дни восстановления.',
-    high: 'При высокой активности особенно важны восстановление, достаточное питание и внимательное отношение к сигналам усталости.'
-  };
-
   function parseNumber(value) {
-    return Number.parseFloat(String(value).trim().replace(',', '.'));
+    const text = String(value).trim().replace(',', '.');
+    return /^(?:\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
   }
 
-  function isWithinRange(value, limits) {
-    return value >= limits.min && value <= limits.max;
+  function inRange(value, { min, max }) {
+    return value >= min && value <= max ? value : null;
   }
 
-  function normalizeHeight(value) {
+  function normalizeHeight(value, units = 'metric', inches = '') {
     const height = parseNumber(value);
-
-    if (!Number.isFinite(height) || height <= 0) {
-      return null;
+    if (units === 'imperial') {
+      const extra = String(inches).trim() ? parseNumber(inches) : 0;
+      if (!Number.isInteger(height) || extra >= 12) return null;
+      return inRange((height * 12 + extra) * METERS_PER_INCH, HEIGHT_LIMITS);
     }
-
-    const heightMeters = height > 3 ? height / 100 : height;
-    return isWithinRange(heightMeters, HEIGHT_LIMITS) ? heightMeters : null;
+    return inRange(height > 3 ? height / 100 : height, HEIGHT_LIMITS);
   }
 
-  function normalizeWeight(value) {
+  function normalizeWeight(value, units = 'metric') {
     const weight = parseNumber(value);
-    return Number.isFinite(weight) && isWithinRange(weight, WEIGHT_LIMITS) ? weight : null;
+    return inRange(units === 'imperial' ? weight * KG_PER_LB : weight, WEIGHT_LIMITS);
   }
 
   function normalizeAge(value) {
-    if (String(value).trim() === '') {
-      return null;
-    }
-
-    const age = Number(value);
+    const age = parseNumber(value);
     return Number.isInteger(age) && age > 0 && age < 130 ? age : null;
   }
 
+  function toFeet(meters) {
+    const total = Math.round(meters / METERS_PER_INCH * 100) / 100;
+    return { feet: Math.floor(total / 12), inches: Number((total % 12).toFixed(2)) };
+  }
+
+  function toPounds(kg) {
+    return kg / KG_PER_LB;
+  }
+
+  function round(value) {
+    return Math.round(value * 10) / 10;
+  }
+
   function calculateBmi(weightKg, heightMeters) {
-    return Math.round((weightKg / heightMeters ** 2) * 10) / 10;
+    return round(weightKg / heightMeters ** 2);
   }
 
   function calculateHealthyWeightRange(heightMeters) {
     return {
-      min: Math.round((HEALTHY_BMI_RANGE.min * heightMeters ** 2) * 10) / 10,
-      max: Math.round((HEALTHY_BMI_RANGE.max * heightMeters ** 2) * 10) / 10
+      min: round(HEALTHY_BMI_RANGE.min * heightMeters ** 2),
+      max: round(HEALTHY_BMI_RANGE.max * heightMeters ** 2)
     };
   }
 
-  function getCategory(bmi) {
-    return BMI_CATEGORIES.find((category) => bmi >= category.min && bmi < category.max);
+  function getCategory(bmi, lang = 'ru') {
+    const category = BMI_CATEGORIES.find(({ min, max }) => bmi >= min && bmi < max);
+    return category && { ...category, ...advice[lang][category.key] };
   }
 
   function calculateWeightChangePreview(weightKg, heightMeters) {
     const delta = Math.max(1, Math.round(weightKg * 0.05));
-    const lowerWeight = Math.max(WEIGHT_LIMITS.min, weightKg - delta);
-    const higherWeight = Math.min(WEIGHT_LIMITS.max, weightKg + delta);
-
+    const estimate = weight => ({ weight: round(weight), bmi: calculateBmi(weight, heightMeters) });
     return {
       delta,
-      lower: {
-        weight: Math.round(lowerWeight * 10) / 10,
-        bmi: calculateBmi(lowerWeight, heightMeters)
-      },
-      higher: {
-        weight: Math.round(higherWeight * 10) / 10,
-        bmi: calculateBmi(higherWeight, heightMeters)
-      }
+      lower: estimate(Math.max(WEIGHT_LIMITS.min, weightKg - delta)),
+      higher: estimate(Math.min(WEIGHT_LIMITS.max, weightKg + delta))
     };
   }
 
-  function getNutritionTips(categoryKey, goal = '', activity = '') {
-    const tipsByCategory = {
-      underweight: [
-        'Добавляй к привычным блюдам питательные ингредиенты: орехи, авокадо, сыр, яйца, рыбу или бобовые.',
-        'Если сложно добирать калории, попробуй 1–2 дополнительных перекуса между основными приёмами пищи.'
-      ],
-      normal: [
-        'Сохраняй разнообразие: половина тарелки овощи или фрукты, четверть белок и четверть сложные углеводы.',
-        'Поддерживай стабильный режим питания, который не мешает энергии, сну и тренировкам.'
-      ],
-      overweight: [
-        'Начни с мягких замен: вода вместо сладких напитков, больше овощей и чуть меньше ультрапереработанных перекусов.',
-        'Выбирай постепенные изменения, которые можно повторять неделями, а не строгие короткие ограничения.'
-      ],
-      obesity: [
-        'Сфокусируйся на безопасных маленьких шагах: регулярные приёмы пищи, больше белка и клетчатки, меньше жидких калорий.',
-        'Если есть возможность, обсуди питание со специалистом — индивидуальный план обычно спокойнее и безопаснее.'
-      ]
-    };
-    const tips = [...(tipsByCategory[categoryKey] || tipsByCategory.normal)];
-
-    if (goal === 'gain') {
-      tips.push('Для набора веса полезнее увеличивать порции постепенно и сочетать питание с силовыми нагрузками.');
-    } else if (goal === 'lose') {
-      tips.push('Для снижения веса лучше начинать с умеренного дефицита и не убирать целые группы продуктов без причины.');
-    }
-
-    if (activity === 'high') {
-      tips.push('При высокой активности не забывай про восстановление, воду и достаточное количество углеводов вокруг нагрузок.');
-    }
-
+  function getNutritionTips(categoryKey, goal = '', activity = '', lang = 'ru') {
+    const copy = advice[lang];
+    const tips = [...copy[categoryKey].nutrition];
+    if (goal === 'gain' && categoryKey !== 'obesity') tips.push(copy.gainTip);
+    if (goal === 'lose' && categoryKey !== 'underweight') tips.push(copy.loseTip);
+    if (activity === 'high') tips.push(copy.exerciseTip);
     return tips;
   }
 
-  function getPersonalNote({ age, gender, goal, activity }) {
-    const notes = [];
-
-    if (age) {
-      if (age < 18) {
-        notes.push('Для детей и подростков BMI оценивают иначе — по возрастно-половым таблицам, поэтому лучше сверить результат со специалистом. Взрослая категория ниже показана только как общий ориентир.');
-      } else if (age >= 60) {
-        notes.push('С возрастом особенно важны мышечная масса, сила и баланс, а не только цифра BMI.');
-      }
-    }
-
-    if (gender === 'female') {
-      notes.push('У женщин на вес и самочувствие могут влиять цикл, гормональный фон и уровень железа.');
-    }
-
-    if (gender === 'male') {
-      notes.push('У мужчин высокий BMI иногда связан с развитой мышечной массой, поэтому полезно учитывать объёмы и состав тела.');
-    }
-
-    if (GOAL_NOTES[goal]) {
-      notes.push(GOAL_NOTES[goal]);
-    }
-
-    if (ACTIVITY_NOTES[activity]) {
-      notes.push(ACTIVITY_NOTES[activity]);
-    }
-
-    return notes;
-  }
-
-  function buildResult({ height, weight, age = '', gender = '', goal = '', activity = '' }) {
-    const heightMeters = normalizeHeight(height);
-    const weightKg = normalizeWeight(weight);
-    const normalizedAge = normalizeAge(age);
-
-    if (!heightMeters) {
-      return { error: 'Проверь рост: укажи реалистичное значение от 50 до 250 см или от 0.5 до 2.5 м.' };
-    }
-
-    if (!weightKg) {
-      return { error: 'Проверь вес: укажи реалистичное положительное число от 2 до 500 кг.' };
-    }
-
-    if (String(age).trim() !== '' && !normalizedAge) {
-      return { error: 'Проверь возраст: укажи целое число от 1 до 129 или оставь поле пустым.' };
-    }
+  function buildResult({ height, weight, inches, units, age = '', gender, goal, activity }, lang = 'ru') {
+    const copy = advice[lang];
+    const heightMeters = normalizeHeight(height, units, inches);
+    const weightKg = normalizeWeight(weight, units);
+    const years = normalizeAge(age);
+    const imperial = units === 'imperial';
+    if (!heightMeters) return { error: copy.errors[imperial ? 'feet' : 'height'], field: 'height' };
+    if (!weightKg) return { error: copy.errors[imperial ? 'pounds' : 'weight'], field: 'weight' };
+    if (String(age).trim() && !years) return { error: copy.errors.age, field: 'age' };
 
     const bmi = calculateBmi(weightKg, heightMeters);
-    const category = getCategory(bmi);
+    const measurement = { heightMeters, weightKg, bmi };
+    // Never derive an adult interpretation for children, even in exports or hidden UI.
+    if (years && years < 18) {
+      return {
+        ...measurement, isChildOrTeen: true, category: null,
+        healthyWeightRange: null, weightChangePreview: null,
+        nutritionTips: [], personalNotes: [years < 2 ? copy.infant : copy.child]
+      };
+    }
+
+    const category = getCategory(bmi, lang);
+    const personalNotes = [];
+    if (years >= 60) personalNotes.push(copy.senior);
+    if (['female', 'male'].includes(gender)) personalNotes.push(copy[gender]);
+    if (['maintain', 'gain', 'lose', 'learn'].includes(goal)) personalNotes.push(copy[goal]);
+    if (['low', 'medium', 'high'].includes(activity)) personalNotes.push(copy[activity]);
 
     return {
-      bmi,
-      category,
-      heightMeters,
-      weightKg,
+      ...measurement, isChildOrTeen: false, category, personalNotes,
       healthyWeightRange: calculateHealthyWeightRange(heightMeters),
-      isChildOrTeen: Boolean(normalizedAge && normalizedAge < 18),
-      nutritionTips: getNutritionTips(category.key, goal, activity),
-      personalNotes: getPersonalNote({ age: normalizedAge, gender, goal, activity }),
-      weightChangePreview: calculateWeightChangePreview(weightKg, heightMeters)
+      weightChangePreview: calculateWeightChangePreview(weightKg, heightMeters),
+      nutritionTips: getNutritionTips(category.key, goal, activity, lang)
     };
   }
 
   const api = {
-    ACTIVITY_NOTES,
-    BMI_CATEGORIES,
-    GOAL_NOTES,
-    HEALTHY_BMI_RANGE,
-    HEIGHT_LIMITS,
-    WEIGHT_LIMITS,
-    buildResult,
-    calculateBmi,
-    calculateHealthyWeightRange,
-    calculateWeightChangePreview,
-    getCategory,
-    getNutritionTips,
-    normalizeAge,
-    normalizeHeight,
-    normalizeWeight
+    BMI_CATEGORIES, HEALTHY_BMI_RANGE, HEIGHT_LIMITS, WEIGHT_LIMITS,
+    buildResult, calculateBmi, calculateHealthyWeightRange, calculateWeightChangePreview,
+    getCategory, getNutritionTips, normalizeAge, normalizeHeight, normalizeWeight, toFeet, toPounds
   };
-
   root.BMICalculator = api;
-
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = api;
-  }
-})(typeof window !== 'undefined' ? window : globalThis);
+  if (typeof module !== 'undefined') module.exports = api;
+})(globalThis);

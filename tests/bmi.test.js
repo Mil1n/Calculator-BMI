@@ -205,3 +205,14 @@ test('periods use local calendar days including today and reject future dates', 
 });
 
 console.log('BMI calculation tests passed');
+
+test('JSON history import merges by id, recalculates BMI and rejects invalid backups', () => {
+  const { historyBackup, mergeHistoryBackup } = require('../src/history');
+  const a = {id:'a', createdAt:'2026-02-01T10:00:00.000Z', height:175, weight:70, bmi:0, isChildOrTeen:false};
+  const b = {id:'b', createdAt:'2026-02-03T10:00:00.000Z', height:175, weight:71, bmi:23.2, isChildOrTeen:null};
+  const merged = mergeHistoryBackup(historyBackup([a,b]), [b]);
+  assert.equal(merged.length,2);
+  assert.equal(merged[1].bmi,22.9);
+  assert.equal(merged[0].isChildOrTeen,null);
+  assert.throws(() => mergeHistoryBackup(historyBackup([{...a,height:2}]), [b]));
+});

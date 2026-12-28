@@ -1,11 +1,12 @@
 {
   "name": "bmi-smart-health-assistant",
-  "version": "1.1.0",
+  "version": "3.0.0",
   "description": "An offline BMI calculator with measurement history and reports in Russian and English.",
   "private": true,
   "scripts": {
-    "test": "node tests/bmi.test.js",
-    "start": "python3 -m http.server 4173"
+    "test": "node tests/bmi.test.js && node --test tests/studio-*.test.mjs",
+    "start": "python3 -m http.server 4173 --bind 127.0.0.1",
+    "check": "for file in src/studio-*.mjs; do node --check \"$file\" || exit 1; done && npm test"
   },
   "keywords": [
     "bmi",

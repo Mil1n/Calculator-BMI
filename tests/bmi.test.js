@@ -216,3 +216,13 @@ test('JSON history import merges by id, recalculates BMI and rejects invalid bac
   assert.equal(merged[0].isChildOrTeen,null);
   assert.throws(() => mergeHistoryBackup(historyBackup([{...a,height:2}]), [b]));
 });
+
+test('wellness journal saves only local dated entries and validates boundaries',()=>{
+ const {readJournal,saveJournal,deleteJournal}=require('../src/history');
+ const data=new Map(),storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+ saveJournal({date:'2026-01-02',mood:'good',sleep:8,note:'Example'},storage);
+ saveJournal({date:'2026-01-02',mood:'okay',sleep:null,note:'Updated'},storage);
+ assert.equal(readJournal(storage).length,1);assert.equal(readJournal(storage)[0].mood,'okay');
+ assert.throws(()=>saveJournal({date:'2026-02-31',mood:'low',sleep:25,note:''},storage));
+ assert.equal(deleteJournal('2026-01-02',storage).length,0);
+});
